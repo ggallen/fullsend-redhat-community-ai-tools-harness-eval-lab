@@ -1,0 +1,86 @@
+name: "setup-eval"
+description: "Lint and security-scan AI agent setups (CLAUDE.md, skills, commands, hooks, MCP configs, agents). 58 deterministic rules, no LLM required."
+author: "redhat-community-ai-tools"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Directory to scan"
+    default: "."
+  preset:
+    description: "Rule preset: recommended, strict, security, or pre-workflow"
+    default: "recommended"
+  security-gate:
+    description: "Run security scan (--fail-on-warning). Set to 'false' to skip."
+    default: "true"
+  lint-gate:
+    description: "Run lint scan (--fail-on-error). Set to 'false' to skip."
+    default: "true"
+  lint-fail-on:
+    description: "Lint failure threshold: 'error' (default) or 'warning' (strict)"
+    default: "error"
+  sarif:
+    description: "Upload SARIF to GitHub Code Scanning for inline PR annotations"
+    default: "true"
+  version:
+    description: "setup-eval version to install (e.g. '4.1.0'). Leave empty for latest."
+    default: ""
+
+outputs:
+  security-passed:
+    description: "Whether the security gate passed"
+    value: ${{ steps.security.outcome == 'success' || inputs.security-gate != 'true' }}
+  lint-passed:
+    description: "Whether the lint gate passed"
+    value: ${{ steps.lint.outcome == 'success' || inputs.lint-gate != 'true' }}
+  sarif-file:
+    description: "Path to the SARIF output file (if generated)"
+    value: ${{ steps.sarif.outputs.sarif-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install setup-eval
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.version }}" ]; then
+          pip install -q "setup-eval==${{ inputs.version }}"
+        else
+          pip install -q setup-eval
+        fi
+
+    - name: Security gate
+      id: security
+      if: inputs.security-gate == 'true'
+      shell: bash
+      run: setup-eval security "${{ inputs.path }}" --fail-on-warning
+
+    - name: Lint gate
+      id: lint
+      if: inputs.lint-gate == 'true'
+      shell: bash
+      run: |
+        if [ "${{ inputs.lint-fail-on }}" = "warning" ]; then
+          setup-eval lint "${{ inputs.path }}" --preset "${{ inputs.preset }}" --fail-on-warning
+        else
+          setup-eval lint "${{ inputs.path }}" --preset "${{ inputs.preset }}" --fail-on-error
+        fi
+
+    - name: Generate SARIF
+      id: sarif
+      if: inputs.sarif == 'true' && always()
+      shell: bash
+      run: |
+        sarif_path="${{ runner.temp }}/setup-eval-results.sarif"
+        setup-eval lint "${{ inputs.path }}" --preset "${{ inputs.preset }}" --format sarif --output "$sarif_path" || true
+        echo "sarif-path=$sarif_path" >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF
+      if: inputs.sarif == 'true' && always() && steps.sarif.outputs.sarif-path != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.sarif.outputs.sarif-path }}
+        category: setup-eval
